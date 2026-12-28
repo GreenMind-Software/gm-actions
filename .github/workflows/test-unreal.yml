@@ -1,0 +1,82 @@
+name: Run Unreal's automation tests
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: A machine with Unreal, as JSON. A pool of yours is '["self-hosted", "gm-<pool>"]'.
+        type: string
+        required: true
+      project:
+        description: The .uproject to test.
+        type: string
+        required: true
+      filters:
+        description: The tests to run, as path prefixes, one per line.
+        type: string
+        required: true
+      editor:
+        description: UnrealEditor-Cmd on the machine. Leave it out when the machine sets UNREAL_EDITOR_CMD.
+        type: string
+        default: ''
+      org:
+        description: Your org's handle on GreenMind.
+        type: string
+        required: true
+      env:
+        description: The app key of the environment whose Tests page gets the results.
+        type: string
+        required: true
+      suite:
+        description: What kind of tests, as the Tests page groups them.
+        type: string
+        default: unit
+      timeout-minutes:
+        type: number
+        default: 40
+      gm-version:
+        description: The version of @greenmind/cli to use.
+        type: string
+        default: latest
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test:
+    name: ${{ inputs.suite }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          clean: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Install gm
+        env:
+          GM_VERSION: ${{ inputs.gm-version }}
+        run: |
+          bun install --global "@greenmind/cli@$GM_VERSION"
+          greenmind test --help > /dev/null 2>&1 || { echo "::error::This version of gm has no test command. Set gm-version to a newer one."; exit 1; }
+      - name: Run the tests
+        env:
+          GM_ORG: ${{ inputs.org }}
+          PROJECT: ${{ inputs.project }}
+          FILTERS: ${{ inputs.filters }}
+          EDITOR_CMD: ${{ inputs.editor }}
+          APP_KEY: ${{ inputs.env }}
+          SUITE: ${{ inputs.suite }}
+          MINUTES: ${{ inputs.timeout-minutes }}
+        run: |
+          filters=()
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            if [ -n "$line" ]; then filters+=("$line"); fi
+          done <<< "$FILTERS"
+          args=(--project "$PROJECT" --filter "${filters[@]}" --timeout "$MINUTES" --env "$APP_KEY" --suite "$SUITE")
+          if [ -n "$EDITOR_CMD" ]; then args+=(--editor "$EDITOR_CMD"); fi
+          greenmind test unreal "${args[@]}"

@@ -1,0 +1,106 @@
+name: Test a game
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: The machine to run on, as JSON. A pool of yours is '["self-hosted", "gm-<pool>"]'.
+        type: string
+        default: '"ubuntu-latest"'
+      scenarios:
+        description: Scenario files or folders, one per line.
+        type: string
+        required: true
+      game:
+        description: The module that says how to start your game.
+        type: string
+        default: gm-test.game.ts
+      shards:
+        description: The shares to split the scenarios into, as JSON, such as '["1/2", "2/2"]'.
+        type: string
+        default: '["1/1"]'
+      video:
+        description: Record the screen. Needs ffmpeg on the machine.
+        type: boolean
+        default: false
+      setup:
+        description: A command to run before the tests, such as one that fetches your build.
+        type: string
+        default: ''
+      org:
+        description: Your org's handle on GreenMind.
+        type: string
+        required: true
+      env:
+        description: The app key of the environment whose Tests page gets the results.
+        type: string
+        required: true
+      suite:
+        description: What kind of tests, as the Tests page groups them.
+        type: string
+        default: acceptance
+      build:
+        description: The reported build under test, such as windows/1.4.0.
+        type: string
+        default: ''
+      timeout-minutes:
+        type: number
+        default: 60
+      gm-version:
+        description: The version of @greenmind/cli to use.
+        type: string
+        default: latest
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test:
+    name: ${{ inputs.suite }} ${{ matrix.shard }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install gm
+        env:
+          GM_VERSION: ${{ inputs.gm-version }}
+        run: |
+          bun install --global "@greenmind/cli@$GM_VERSION"
+          greenmind test --help > /dev/null 2>&1 || { echo "::error::This version of gm has no test command. Set gm-version to a newer one."; exit 1; }
+      - name: Install the repository's packages
+        if: hashFiles('package.json') != ''
+        run: bun install
+      - name: Set up
+        if: inputs.setup != ''
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -euo pipefail -c "$SETUP"
+      - name: Run the scenarios
+        env:
+          GM_ORG: ${{ inputs.org }}
+          SCENARIOS: ${{ inputs.scenarios }}
+          GAME: ${{ inputs.game }}
+          SHARD: ${{ matrix.shard }}
+          VIDEO: ${{ inputs.video }}
+          APP_KEY: ${{ inputs.env }}
+          SUITE: ${{ inputs.suite }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          args=()
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            if [ -n "$line" ]; then args+=("$line"); fi
+          done <<< "$SCENARIOS"
+          args+=(--game "$GAME" --shard "$SHARD" --env "$APP_KEY" --suite "$SUITE")
+          if [ "$VIDEO" = true ]; then args+=(--video); fi
+          if [ -n "$BUILD" ]; then args+=(--build "$BUILD"); fi
+          greenmind test run "${args[@]}"

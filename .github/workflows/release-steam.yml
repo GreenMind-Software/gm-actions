@@ -1,0 +1,115 @@
+name: Package a game and release it to Steam
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: A machine with Unreal and SteamCMD, as JSON. A pool of yours is '["self-hosted", "gm-<pool>"]'.
+        type: string
+        required: true
+      version:
+        description: The version to release. It has to match ProjectVersion in Config/DefaultGame.ini.
+        type: string
+        required: true
+      platforms:
+        description: The platforms to release, separated by spaces, such as "windows linux".
+        type: string
+        required: true
+      branch:
+        description: The Steam beta branch to set live. Leave it out to upload only.
+        type: string
+        default: ''
+      config:
+        description: The module that names your project and your Steam depots.
+        type: string
+        default: gm-release.config.ts
+      engine:
+        description: The folder that holds Engine. Leave it out when the machine sets UNREAL_ENGINE_DIR.
+        type: string
+        default: ''
+      environment:
+        description: A GitHub environment to run in. Give it required reviewers and a person approves each release.
+        type: string
+        default: ''
+      org:
+        description: Your org's handle on GreenMind.
+        type: string
+        required: true
+      env:
+        description: The app key of the environment that records the build and the release.
+        type: string
+        required: true
+      gm-version:
+        description: The version of @greenmind/cli to use.
+        type: string
+        default: latest
+    secrets:
+      STEAM_PASSWORD:
+        description: The Steam build account's password. Leave it out when SteamCMD has a saved login on the machine.
+        required: false
+      STEAM_SHARED_SECRET:
+        description: The build account's Steam Guard secret.
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-steam-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release ${{ inputs.version }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 1440
+    defaults:
+      run:
+        shell: bash
+    env:
+      GM_ORG: ${{ inputs.org }}
+      VERSION: ${{ inputs.version }}
+      PLATFORMS: ${{ inputs.platforms }}
+      CONFIG: ${{ inputs.config }}
+      APP_KEY: ${{ inputs.env }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          clean: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Install gm
+        env:
+          GM_VERSION: ${{ inputs.gm-version }}
+        run: |
+          bun install --global "@greenmind/cli@$GM_VERSION"
+          greenmind release --help > /dev/null 2>&1 || { echo "::error::This version of gm has no release command. Set gm-version to a newer one."; exit 1; }
+      - name: Install the repository's packages
+        if: hashFiles('package.json') != ''
+        run: bun install
+      - name: Package
+        env:
+          ENGINE: ${{ inputs.engine }}
+        run: |
+          read -ra platforms <<< "$PLATFORMS"
+          args=("$VERSION" --content gm-builds --config "$CONFIG" --platform "${platforms[@]}")
+          if [ -n "$ENGINE" ]; then args+=(--engine "$ENGINE"); fi
+          greenmind release package "${args[@]}"
+      - name: Record the builds
+        run: |
+          read -ra platforms <<< "$PLATFORMS"
+          for platform in "${platforms[@]}"; do
+            greenmind pub builds report "$APP_KEY" "$platform/$VERSION"
+          done
+      - name: Upload to Steam
+        env:
+          BRANCH: ${{ inputs.branch }}
+          STEAM_PASSWORD: ${{ secrets.STEAM_PASSWORD }}
+          STEAM_SHARED_SECRET: ${{ secrets.STEAM_SHARED_SECRET }}
+        run: |
+          read -ra platforms <<< "$PLATFORMS"
+          args=("$VERSION" --content gm-builds --config "$CONFIG" --platform "${platforms[@]}")
+          if [ -n "$BRANCH" ]; then args+=(--branch "$BRANCH" --env "$APP_KEY"); fi
+          greenmind release steam "${args[@]}"
